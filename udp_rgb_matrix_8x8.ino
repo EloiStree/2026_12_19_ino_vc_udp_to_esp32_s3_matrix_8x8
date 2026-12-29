@@ -19,24 +19,48 @@ const char *wifiHostname = "ESP32S3MATRIX";
 Adafruit_NeoPixel matrix(PIXEL_COUNT, NEOPIXEL_PIN, NEO_GRB + NEO_KHZ800);
 WiFiUDP udp;
 uint8_t rgbPacket[PIXEL_COUNT * 3];
+uint8_t frameRgb[PIXEL_COUNT * 3];
+uint8_t matrixBrightness = 255;
 bool udpStarted = false;
 bool mdnsStarted = false;
 unsigned long lastIpPrint = 0;
 
 void show_ip_address_as_led_binary();
 
-void setMatrixColor(uint8_t red, uint8_t green, uint8_t blue) {
+uint8_t scaleBrightness(uint8_t channel) {
+  return (static_cast<uint16_t>(channel) * matrixBrightness + 127) / 255;
+}
+
+void setFramePixel(uint16_t pixel, uint8_t red, uint8_t green, uint8_t blue) {
+  const uint16_t offset = pixel * 3;
+  frameRgb[offset] = red;
+  frameRgb[offset + 1] = green;
+  frameRgb[offset + 2] = blue;
+}
+
+void renderFrame() {
   for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
-    matrix.setPixelColor(pixel, matrix.Color(red, green, blue));
+    const uint16_t offset = pixel * 3;
+    matrix.setPixelColor(pixel, matrix.Color(
+      scaleBrightness(frameRgb[offset]),
+      scaleBrightness(frameRgb[offset + 1]),
+      scaleBrightness(frameRgb[offset + 2])
+    ));
   }
   matrix.show();
+}
+
+void setMatrixColor(uint8_t red, uint8_t green, uint8_t blue) {
+  for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
+    setFramePixel(pixel, red, green, blue);
+  }
+  renderFrame();
 }
 
 bool startUdpServer() {
   if (!udpStarted) {
     udpStarted = udp.begin(UDP_PORT) == 1;
     if (udpStarted) {
-      show_ip_address_as_led_binary();
       lastIpPrint = millis();
     }
   }
@@ -45,13 +69,13 @@ bool startUdpServer() {
 
 void setRandomColor() {
   for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
-    matrix.setPixelColor(pixel, matrix.Color(
+    setFramePixel(pixel,
       random(0, 256),
       random(0, 256),
       random(0, 256)
-    ));
+    );
   }
-  matrix.show();
+  renderFrame();
 }
 void setColorToRed() {
   setMatrixColor(255, 0, 0);
@@ -99,6 +123,7 @@ bool connectToWifi() {
 
   Serial.print("\nWi-Fi connected. IP address: ");
   Serial.println(WiFi.localIP());
+  show_ip_address_as_led_binary();
   if (!mdnsStarted) {
     mdnsStarted = MDNS.begin(wifiHostname);
     if (mdnsStarted) {
@@ -157,7 +182,7 @@ void handleSerialInput() {
 void setup() {
   Serial.begin(9600);
   matrix.begin();
-  matrix.setBrightness(10);
+  matrix.setBrightness(255);
   setMatrixColor(255, 0, 0);
 
   WiFi.mode(WIFI_STA);
@@ -180,20 +205,20 @@ void show_ip_address_as_led_binary(){
 
   IPAddress ip = WiFi.localIP();
   for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
-    matrix.setPixelColor(pixel, 0);
+    setFramePixel(pixel, 0, 0, 0);
   }
   for (int i = 0; i < 4; i++) {
     uint8_t octet = ip[i];
     for (int bit = 7; bit >= 0; bit--) {
       bool bitIsOn = (octet >> bit) & 1;
-      matrix.setPixelColor(i * 8 + (7 - bit), matrix.Color(
+      setFramePixel(i * 8 + (7 - bit),
         bit_color_red * bitIsOn,
         bit_color_green * bitIsOn,
         bit_color_blue * bitIsOn
-      ));
+      );
     }
   }
-  matrix.show();
+  renderFrame();
 
 }
 
@@ -237,18 +262,12 @@ void loop() {
   // Serial.print(':');
   // Serial.println(udp.remotePort());
 
-  if (packetSize == sizeOfBytePackage) {
-    const int bytesRead = udp.read(rgbPacket, sizeOfBytePackage);
-    if (bytesRead == sizeOfBytePackage) {
-      for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
-        const uint8_t intensity = rgbPacket[pixel];
-        matrix.setPixelColor(pixel, matrix.Color(
-          byte_color_red * intensity / 255,
-          byte_color_green * intensity / 255,
-          byte_color_blue * intensity / 255
-        ));
-      }
-      matrix.show();
+  if (packetSize == 1) {
+    const int bytesRead = udp.read(rgbPacket, 1);
+    if (bytesRead == 1) {
+      matrixBrightness = rgbPacket[0];
+      renderFrame();
+      Serial.printf("Brightness set to %u\n", matrixBrightness);
     }
   } else if (packetSize == sizeOfBitPackage) {
     const int bytesRead = udp.read(rgbPacket, sizeOfBitPackage);
@@ -262,26 +281,39 @@ void loop() {
       for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
         const uint8_t bitMask = 1 << (7 - (pixel % 8));
         const bool pixelIsOn = (rgbPacket[pixel / 8] & bitMask) != 0;
-        matrix.setPixelColor(pixel, matrix.Color(
+        setFramePixel(pixel,
           bit_color_red * pixelIsOn,
           bit_color_green * pixelIsOn,
           bit_color_blue * pixelIsOn
-        ));
+        );
       }
-      matrix.show();
+      renderFrame();
     }
-  } else if (packetSize == sizeof(rgbPacket)) {
+  } else if (packetSize == sizeOfBytePackage) {
+    const int bytesRead = udp.read(rgbPacket, sizeOfBytePackage);
+    if (bytesRead == sizeOfBytePackage) {
+      for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
+        const uint8_t intensity = rgbPacket[pixel];
+        setFramePixel(pixel,
+          byte_color_red * intensity / 255,
+          byte_color_green * intensity / 255,
+          byte_color_blue * intensity / 255
+        );
+      }
+      renderFrame();
+    }
+  } else if (packetSize == PIXEL_COUNT * 3) {
     const int bytesRead = udp.read(rgbPacket, sizeof(rgbPacket));
     if (bytesRead == sizeof(rgbPacket)) {
       for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
         const uint16_t offset = pixel * 3;
-        matrix.setPixelColor(pixel, matrix.Color(
+        setFramePixel(pixel,
           rgbPacket[offset],
           rgbPacket[offset + 1],
           rgbPacket[offset + 2]
-        ));
+        );
       }
-      matrix.show();
+      renderFrame();
     }
   } else {
     while (udp.available()) {
