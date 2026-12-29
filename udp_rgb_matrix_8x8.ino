@@ -1,0 +1,291 @@
+#include <Adafruit_NeoPixel.h>
+#include <ESPmDNS.h>
+#include <WiFi.h>
+#include <WiFiUdp.h>
+
+#define NEOPIXEL_PIN 14
+#define PIXEL_COUNT 64
+#define UDP_PORT 2501
+
+const char *wifiSsid = "EloiStreeWifi2G";
+const char *wifiPassword = "11234566";
+const char *wifiHostname = "ESP32S3MATRIX";
+
+// IF YOU CAN CREATE YOUR OWN WIFI NETWORK, USE IT HERE
+// const char *wifiSsid = "UART.LOCAL";
+// const char *wifiPassword = "11234566";
+
+
+Adafruit_NeoPixel matrix(PIXEL_COUNT, NEOPIXEL_PIN, NEO_GRB + NEO_KHZ800);
+WiFiUDP udp;
+uint8_t rgbPacket[PIXEL_COUNT * 3];
+bool udpStarted = false;
+bool mdnsStarted = false;
+unsigned long lastIpPrint = 0;
+
+void show_ip_address_as_led_binary();
+
+void setMatrixColor(uint8_t red, uint8_t green, uint8_t blue) {
+  for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
+    matrix.setPixelColor(pixel, matrix.Color(red, green, blue));
+  }
+  matrix.show();
+}
+
+bool startUdpServer() {
+  if (!udpStarted) {
+    udpStarted = udp.begin(UDP_PORT) == 1;
+    if (udpStarted) {
+      show_ip_address_as_led_binary();
+      lastIpPrint = millis();
+    }
+  }
+  return udpStarted;
+}
+
+void setRandomColor() {
+  for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
+    matrix.setPixelColor(pixel, matrix.Color(
+      random(0, 256),
+      random(0, 256),
+      random(0, 256)
+    ));
+  }
+  matrix.show();
+}
+void setColorToRed() {
+  setMatrixColor(255, 0, 0);
+}
+void setColorToGreen() {
+  setMatrixColor(0, 255, 0);
+}
+
+void setColorToBlue() {
+  setMatrixColor(0, 0, 255);
+}
+
+void setColorToYellow() {
+  setMatrixColor(255, 255, 0);
+}
+
+void setColorToCyan() {
+  setMatrixColor(0, 255, 255);
+}
+
+void setColorToMagenta() {
+  setMatrixColor(255, 0, 255);
+}
+
+bool connectToWifi() {
+  WiFi.setHostname(wifiHostname);
+  Serial.printf("Connecting to Wi-Fi: %s as %s\n", wifiSsid, wifiHostname);
+  WiFi.begin(wifiSsid, wifiPassword);
+  const unsigned long startTime = millis();
+  unsigned long lastProgressTime = startTime;
+  while (WiFi.status() != WL_CONNECTED && millis() - startTime < 15000) {
+    delay(250);
+    setMatrixColor(255, 255, 0); // Yellow while connecting to WiFi
+    if (millis() - lastProgressTime >= 1000) {
+      Serial.print('.');
+      lastProgressTime = millis();
+    }
+  }
+
+  if (WiFi.status() != WL_CONNECTED) {
+    Serial.printf("\nWi-Fi connection failed (status %d).\n", WiFi.status());
+    setMatrixColor(128, 0, 128);
+    return false;
+  }
+
+  Serial.print("\nWi-Fi connected. IP address: ");
+  Serial.println(WiFi.localIP());
+  if (!mdnsStarted) {
+    mdnsStarted = MDNS.begin(wifiHostname);
+    if (mdnsStarted) {
+      Serial.printf("mDNS name: %s.local\n", wifiHostname);
+    } else {
+      Serial.println("mDNS responder failed to start.");
+    }
+  }
+
+  if (startUdpServer()) {
+    Serial.printf("UDP server listening on port %u.\n", UDP_PORT);
+    return true;
+  }
+
+  Serial.printf("UDP server failed to start on port %u.\n", UDP_PORT);
+  setMatrixColor(128, 0, 128);
+  return false;
+}
+
+void handleSerialInput() {
+  static char commandBuffer[32];
+  static size_t commandLength = 0;
+  static bool discardUntilNewline = false;
+
+  while (Serial.available() > 0) {
+    const char input = Serial.read();
+    if (input == '\r') {
+      continue;
+    }
+
+    if (input == '\n') {
+      if (!discardUntilNewline && commandLength == 1 &&
+          (commandBuffer[0] == 'R' || commandBuffer[0] == 'r')) {
+        Serial.println("Restarting device...");
+        Serial.flush();
+        ESP.restart();
+      } else if (!discardUntilNewline && commandLength > 0) {
+        Serial.println("Unknown serial command");
+      }
+      commandLength = 0;
+      discardUntilNewline = false;
+      continue;
+    }
+
+    if (!discardUntilNewline) {
+      if (commandLength < sizeof(commandBuffer) - 1) {
+        commandBuffer[commandLength++] = input;
+      } else {
+        commandLength = 0;
+        discardUntilNewline = true;
+      }
+    }
+  }
+}
+
+void setup() {
+  Serial.begin(9600);
+  matrix.begin();
+  matrix.setBrightness(10);
+  setMatrixColor(255, 0, 0);
+
+  WiFi.mode(WIFI_STA);
+  connectToWifi();
+
+}
+
+const int sizeOfBytePackage = 64; // 8*8
+const int sizeOfBitPackage = 8; // (8*8)/8
+const int bit_color_red = 255;
+const int bit_color_green = 0;
+const int bit_color_blue = 0;
+
+const int byte_color_red = 0;
+const int byte_color_green = 255;
+const int byte_color_blue = 0;
+
+
+void show_ip_address_as_led_binary(){
+
+  IPAddress ip = WiFi.localIP();
+  for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
+    matrix.setPixelColor(pixel, 0);
+  }
+  for (int i = 0; i < 4; i++) {
+    uint8_t octet = ip[i];
+    for (int bit = 7; bit >= 0; bit--) {
+      bool bitIsOn = (octet >> bit) & 1;
+      matrix.setPixelColor(i * 8 + (7 - bit), matrix.Color(
+        bit_color_red * bitIsOn,
+        bit_color_green * bitIsOn,
+        bit_color_blue * bitIsOn
+      ));
+    }
+  }
+  matrix.show();
+
+}
+
+
+
+void loop() {
+  handleSerialInput();
+
+  if (WiFi.status() != WL_CONNECTED) {
+    setColorToRed();
+    if (mdnsStarted) {
+      MDNS.end();
+      mdnsStarted = false;
+    }
+    udp.stop();
+    udpStarted = false;
+    connectToWifi();
+    return;
+  }
+
+  if (!startUdpServer()) {
+    setMatrixColor(128, 0, 128);
+    delay(1000);
+    return;
+  }
+
+  if (millis() - lastIpPrint >= 5000) {
+    Serial.print("IP address: ");
+    Serial.println(WiFi.localIP());
+    lastIpPrint = millis();
+  }
+
+  const int packetSize = udp.parsePacket();
+  if (packetSize <= 0) {
+    return;
+  }
+  // Serial.print("UDP received ");
+  // Serial.print(packetSize);
+  // Serial.print(" bytes from ");
+  // Serial.print(udp.remoteIP());
+  // Serial.print(':');
+  // Serial.println(udp.remotePort());
+
+  if (packetSize == sizeOfBytePackage) {
+    const int bytesRead = udp.read(rgbPacket, sizeOfBytePackage);
+    if (bytesRead == sizeOfBytePackage) {
+      for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
+        const uint8_t intensity = rgbPacket[pixel];
+        matrix.setPixelColor(pixel, matrix.Color(
+          byte_color_red * intensity / 255,
+          byte_color_green * intensity / 255,
+          byte_color_blue * intensity / 255
+        ));
+      }
+      matrix.show();
+    }
+  } else if (packetSize == sizeOfBitPackage) {
+    const int bytesRead = udp.read(rgbPacket, sizeOfBitPackage);
+    // Bits are read most-significant first, left to right within each byte.
+    if (bytesRead == sizeOfBitPackage) {
+      Serial.print("8-byte mask: ");
+      for (uint16_t byteIndex = 0; byteIndex < sizeOfBitPackage; byteIndex++) {
+        Serial.printf("%02X ", rgbPacket[byteIndex]);
+      }
+      Serial.println();
+      for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
+        const uint8_t bitMask = 1 << (7 - (pixel % 8));
+        const bool pixelIsOn = (rgbPacket[pixel / 8] & bitMask) != 0;
+        matrix.setPixelColor(pixel, matrix.Color(
+          bit_color_red * pixelIsOn,
+          bit_color_green * pixelIsOn,
+          bit_color_blue * pixelIsOn
+        ));
+      }
+      matrix.show();
+    }
+  } else if (packetSize == sizeof(rgbPacket)) {
+    const int bytesRead = udp.read(rgbPacket, sizeof(rgbPacket));
+    if (bytesRead == sizeof(rgbPacket)) {
+      for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
+        const uint16_t offset = pixel * 3;
+        matrix.setPixelColor(pixel, matrix.Color(
+          rgbPacket[offset],
+          rgbPacket[offset + 1],
+          rgbPacket[offset + 2]
+        ));
+      }
+      matrix.show();
+    }
+  } else {
+    while (udp.available()) {
+      udp.read();
+    }
+  }
+}
