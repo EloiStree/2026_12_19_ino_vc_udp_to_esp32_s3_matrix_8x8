@@ -1,11 +1,18 @@
 #include <Adafruit_NeoPixel.h>
 #include <ESPmDNS.h>
+#include <Wire.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
+#include <SensorQMI8658.hpp>
+#include <sys/time.h>
+#include <time.h>
 
 #define NEOPIXEL_PIN 14
 #define PIXEL_COUNT 64
 #define UDP_PORT 2501
+#define UDP_REPLY_PORT 4614
+#define I2C_SDA 11
+#define I2C_SCL 12
 
 const char *wifiSsid = "EloiStreeWifi2G";
 const char *wifiPassword = "11234566";
@@ -17,15 +24,31 @@ const char *wifiHostname = "ESP32S3MATRIX";
 
 
 Adafruit_NeoPixel matrix(PIXEL_COUNT, NEOPIXEL_PIN, NEO_GRB + NEO_KHZ800);
+SensorQMI8658 accelerometer;
 WiFiUDP udp;
 uint8_t rgbPacket[PIXEL_COUNT * 3];
 uint8_t frameRgb[PIXEL_COUNT * 3];
 uint8_t matrixBrightness = 255;
 bool udpStarted = false;
 bool mdnsStarted = false;
+IPAddress lastUdpClientIp;
+bool hasUdpClientIp = false;
 unsigned long lastIpPrint = 0;
+bool accelerometerInitialized = false;
+bool accelerometerSampleAvailable = false;
+float accelerometerX = 0.0f;
+float accelerometerY = 0.0f;
+float accelerometerZ = 0.0f;
 
 void show_ip_address_as_led_binary();
+
+void updateAccelerometer() {
+  if (accelerometerInitialized && accelerometer.getDataReady()) {
+    accelerometerSampleAvailable = accelerometer.getAccelerometer(
+      accelerometerX, accelerometerY, accelerometerZ
+    );
+  }
+}
 
 uint8_t scaleBrightness(uint8_t channel) {
   return (static_cast<uint16_t>(channel) * matrixBrightness + 127) / 255;
@@ -48,6 +71,14 @@ void renderFrame() {
     ));
   }
   matrix.show();
+}
+
+bool sendUdpReply(const char *message) {
+  if (!hasUdpClientIp || udp.beginPacket(lastUdpClientIp, UDP_REPLY_PORT) != 1) {
+    return false;
+  }
+  udp.write(reinterpret_cast<const uint8_t *>(message), strlen(message));
+  return udp.endPacket() == 1;
 }
 
 void setMatrixColor(uint8_t red, uint8_t green, uint8_t blue) {
@@ -123,6 +154,7 @@ bool connectToWifi() {
 
   Serial.print("\nWi-Fi connected. IP address: ");
   Serial.println(WiFi.localIP());
+  configTime(0, 0, "pool.ntp.org", "time.nist.gov");
   show_ip_address_as_led_binary();
   if (!mdnsStarted) {
     mdnsStarted = MDNS.begin(wifiHostname);
@@ -185,6 +217,23 @@ void setup() {
   matrix.setBrightness(255);
   setMatrixColor(255, 0, 0);
 
+  Wire.begin(I2C_SDA, I2C_SCL);
+  accelerometerInitialized = accelerometer.begin(
+    Wire, QMI8658_L_SLAVE_ADDRESS, I2C_SDA, I2C_SCL
+  );
+  if (accelerometerInitialized) {
+    accelerometer.configAccelerometer(
+      SensorQMI8658::ACC_RANGE_4G,
+      SensorQMI8658::ACC_ODR_125Hz,
+      SensorQMI8658::LPF_MODE_0,
+      true
+    );
+    accelerometer.enableAccelerometer();
+    Serial.println("QMI8658 accelerometer ready.");
+  } else {
+    Serial.println("QMI8658 accelerometer initialization failed.");
+  }
+
   WiFi.mode(WIFI_STA);
   connectToWifi();
 
@@ -226,6 +275,7 @@ void show_ip_address_as_led_binary(){
 
 void loop() {
   handleSerialInput();
+  updateAccelerometer();
 
   if (WiFi.status() != WL_CONNECTED) {
     setColorToRed();
@@ -255,6 +305,8 @@ void loop() {
   if (packetSize <= 0) {
     return;
   }
+  lastUdpClientIp = udp.remoteIP();
+  hasUdpClientIp = true;
   // Serial.print("UDP received ");
   // Serial.print(packetSize);
   // Serial.print(" bytes from ");
@@ -262,7 +314,42 @@ void loop() {
   // Serial.print(':');
   // Serial.println(udp.remotePort());
 
-  if (packetSize == 1) {
+  if (packetSize == 3) {
+    uint8_t request[3];
+    const int bytesRead = udp.read(request, sizeof(request));
+    char reply[80];
+
+    if (bytesRead != sizeof(request) || request[2] != '\n') {
+      snprintf(reply, sizeof(reply), "ERR,expected_two_chars_and_newline\n");
+    } else {
+      switch (request[0]) {
+        case 'T':
+        case 't': 
+            snprintf(reply, sizeof(reply), "%lu\n", (unsigned long)millis());
+            break;
+        case 'A':
+        case 'a':
+          if (!accelerometerInitialized) {
+            snprintf(reply, sizeof(reply), "A,unavailable,qmi8658_init_failed\n");
+          } else if (!accelerometerSampleAvailable) {
+            snprintf(reply, sizeof(reply), "A,unavailable,no_sample\n");
+          } else {
+            snprintf(reply, sizeof(reply), "A,%.3f,%.3f,%.3f\n",
+              accelerometerX, accelerometerY, accelerometerZ);
+          }
+          break;
+        default:
+          snprintf(reply, sizeof(reply), "ERR,unknown_command\n");
+          break;
+      }
+    }
+
+    if (sendUdpReply(reply)) {
+      Serial.printf("UDP command reply sent to %s:%u\n", lastUdpClientIp.toString().c_str(), UDP_REPLY_PORT);
+    } else {
+      Serial.println("Failed to send UDP command reply.");
+    }
+  } else if (packetSize == 1) {
     const int bytesRead = udp.read(rgbPacket, 1);
     if (bytesRead == 1) {
       matrixBrightness = rgbPacket[0];
