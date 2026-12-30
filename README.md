@@ -31,3 +31,8 @@ ESP32 Espressif
 Adafruit NeoPixel   
 [<img width="279" height="246" alt="{C11879D4-83A2-4425-B8F0-EFF19D4A6623}" src="https://github.com/user-attachments/assets/d3e4c4e2-3d3c-49fe-a8fa-666b25175399" />](https://github.com/adafruit/Adafruit_NeoPixel)   
 https://github.com/adafruit/Adafruit_NeoPixel   
+
+
+Create a WiFi Hotspot
+<img width="716" height="624" alt="{16FA623A-E8BD-466C-B6B6-A3D8E160946F}" src="https://github.com/user-attachments/assets/242532d2-9be4-4002-8d81-fd4ee7109dcf" />
+
