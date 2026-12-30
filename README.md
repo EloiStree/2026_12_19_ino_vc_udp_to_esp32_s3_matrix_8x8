@@ -2,9 +2,11 @@
 
 > Vibe-coded Arduino code to control an 8×8 RGB matrix via UDP.
 
-The device connects to the Wi-Fi hotspot `UART.LOCAL` using the password `11234566`.
+The device connects to its configured Wi-Fi network. After connecting, the matrix displays one randomly selected solid color: red, green, blue, cyan, yellow, or purple.
 
-It then displays its IP address in binary on the LED matrix and advertises itself via mDNS as `ESP32S3MATRIX.local`.
+If Wi-Fi is unavailable, the device keeps retrying every 15 seconds without rebooting.
+
+The device does not display or print its IP address. It advertises itself via mDNS as `ESP32S3MATRIX.local`.
 
 The UDP server listens on port `2501` and expects packets of one of the following sizes:
 

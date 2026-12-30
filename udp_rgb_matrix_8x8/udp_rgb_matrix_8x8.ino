@@ -7,13 +7,13 @@
 #define PIXEL_COUNT 64
 #define UDP_PORT 2501
 
-const char *wifiSsid = "EloiStreeWifi2G";
-const char *wifiPassword = "11234566";
+//const char *wifiSsid = "EloiStreeWifi2G";
+//const char *wifiPassword = "11234566";
 const char *wifiHostname = "ESP32S3MATRIX";
 
 // IF YOU CAN CREATE YOUR OWN WIFI NETWORK, USE IT HERE
-// const char *wifiSsid = "UART.LOCAL";
-// const char *wifiPassword = "11234566";
+const char *wifiSsid = "UART.LOCAL";
+const char *wifiPassword = "12345678";
 
 
 Adafruit_NeoPixel matrix(PIXEL_COUNT, NEOPIXEL_PIN, NEO_GRB + NEO_KHZ800);
@@ -23,9 +23,8 @@ uint8_t frameRgb[PIXEL_COUNT * 3];
 uint8_t matrixBrightness = 255;
 bool udpStarted = false;
 bool mdnsStarted = false;
-unsigned long lastIpPrint = 0;
 
-void show_ip_address_as_led_binary();
+void handleSerialInput();
 
 uint8_t scaleBrightness(uint8_t channel) {
   return (static_cast<uint16_t>(channel) * matrixBrightness + 127) / 255;
@@ -60,9 +59,6 @@ void setMatrixColor(uint8_t red, uint8_t green, uint8_t blue) {
 bool startUdpServer() {
   if (!udpStarted) {
     udpStarted = udp.begin(UDP_PORT) == 1;
-    if (udpStarted) {
-      lastIpPrint = millis();
-    }
   }
   return udpStarted;
 }
@@ -77,6 +73,30 @@ void setRandomColor() {
   }
   renderFrame();
 }
+
+void setRandomStartupColor() {
+  switch (random(0, 6)) {
+    case 0:
+      setMatrixColor(255, 0, 0);
+      break;
+    case 1:
+      setMatrixColor(0, 255, 0);
+      break;
+    case 2:
+      setMatrixColor(0, 0, 255);
+      break;
+    case 3:
+      setMatrixColor(0, 255, 255);
+      break;
+    case 4:
+      setMatrixColor(255, 255, 0);
+      break;
+    default:
+      setMatrixColor(128, 0, 128);
+      break;
+  }
+}
+
 void setColorToRed() {
   setMatrixColor(255, 0, 0);
 }
@@ -104,26 +124,25 @@ bool connectToWifi() {
   WiFi.setHostname(wifiHostname);
   Serial.printf("Connecting to Wi-Fi: %s as %s\n", wifiSsid, wifiHostname);
   WiFi.begin(wifiSsid, wifiPassword);
-  const unsigned long startTime = millis();
+  unsigned long startTime = millis();
   unsigned long lastProgressTime = startTime;
-  while (WiFi.status() != WL_CONNECTED && millis() - startTime < 15000) {
+  while (WiFi.status() != WL_CONNECTED) {
     delay(250);
+    handleSerialInput();
     setMatrixColor(255, 255, 0); // Yellow while connecting to WiFi
     if (millis() - lastProgressTime >= 1000) {
       Serial.print('.');
       lastProgressTime = millis();
     }
+    if (millis() - startTime >= 15000 && WiFi.status() != WL_CONNECTED) {
+      Serial.printf("\nWi-Fi connection failed (status %d); retrying.\n", WiFi.status());
+      WiFi.begin(wifiSsid, wifiPassword);
+      startTime = millis();
+    }
   }
 
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.printf("\nWi-Fi connection failed (status %d).\n", WiFi.status());
-    setMatrixColor(128, 0, 128);
-    return false;
-  }
-
-  Serial.print("\nWi-Fi connected. IP address: ");
-  Serial.println(WiFi.localIP());
-  show_ip_address_as_led_binary();
+  Serial.println("\nWi-Fi connected.");
+  setRandomStartupColor();
   if (!mdnsStarted) {
     mdnsStarted = MDNS.begin(wifiHostname);
     if (mdnsStarted) {
@@ -182,7 +201,7 @@ void handleSerialInput() {
 void setup() {
   Serial.begin(9600);
   matrix.begin();
-  matrix.setBrightness(1);
+  matrix.setBrightness(20);
   setMatrixColor(255, 0, 0);
 
   WiFi.mode(WIFI_STA);
@@ -199,29 +218,6 @@ const int bit_color_blue = 0;
 const int byte_color_red = 0;
 const int byte_color_green = 255;
 const int byte_color_blue = 0;
-
-
-void show_ip_address_as_led_binary(){
-
-  IPAddress ip = WiFi.localIP();
-  for (uint16_t pixel = 0; pixel < PIXEL_COUNT; pixel++) {
-    setFramePixel(pixel, 0, 0, 0);
-  }
-  for (int i = 0; i < 4; i++) {
-    uint8_t octet = ip[i];
-    for (int bit = 7; bit >= 0; bit--) {
-      bool bitIsOn = (octet >> bit) & 1;
-      setFramePixel(i * 8 + (7 - bit),
-        bit_color_red * bitIsOn,
-        bit_color_green * bitIsOn,
-        bit_color_blue * bitIsOn
-      );
-    }
-  }
-  renderFrame();
-
-}
-
 
 
 void loop() {
@@ -245,12 +241,6 @@ void loop() {
     return;
   }
 
-  if (millis() - lastIpPrint >= 5000) {
-    Serial.print("IP address: ");
-    Serial.println(WiFi.localIP());
-    lastIpPrint = millis();
-  }
-
   const int packetSize = udp.parsePacket();
   if (packetSize <= 0) {
     return;
@@ -266,6 +256,8 @@ void loop() {
     const int bytesRead = udp.read(rgbPacket, 1);
     if (bytesRead == 1) {
       matrixBrightness = rgbPacket[0];
+      
+      matrix.setBrightness(matrixBrightness);
       renderFrame();
       Serial.printf("Brightness set to %u\n", matrixBrightness);
     }
